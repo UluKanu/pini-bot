@@ -7,6 +7,7 @@ Fetches futures data and creates a combined CSV file with price level notes for:
 1. Regular Trading Hours (RTH): Current day's High and Low (if within RTH) or previous day's High and Low
 2. Extended Trading Hours (ETH): Overnight High, Low
 3. Previous Day's High and Low
+4. Previous Hour's High and Low (the last completed clock hour that has bars)
 """
 
 import yfinance as yf
@@ -220,7 +221,40 @@ def get_overnight_data(df):
         'ONL': ONL
     }
 
-def create_combined_csv(rth_data, overnight_data, previous_rth_data, filename='combined.csv', symbol='ESM6.CME@BMD'):
+def get_previous_hour_data(df):
+    """
+    High and low of the last COMPLETED clock hour (Eastern Time) that has bars.
+
+    Normally that is the hour before the current one. Across the 5-6 PM ET break and
+    over the weekend the hour before has no bars, so the lines stay on the last hour
+    that traded instead of disappearing.
+    """
+    df_et = df.copy()
+    df_et.index = df_et.index.tz_convert('America/New_York')
+
+    current_hour_start = pd.Timestamp(datetime.now(pytz.timezone('America/New_York'))).floor('h')
+    completed = df_et[df_et.index < current_hour_start]
+
+    if completed.empty:
+        logging.warning("Could not find a completed hour of data")
+        return {'1HH': None, '1HL': None}
+
+    last_hour_start = completed.index[-1].floor('h')
+    hour_data = completed[completed.index >= last_hour_start]
+
+    high_price = hour_data['High'].max()
+    low_price = hour_data['Low'].min()
+
+    logging.info(f"\nPrevious Hour Data ({last_hour_start:%Y-%m-%d %H:%M} ET, {len(hour_data)} bars):")
+    logging.info(f"  High (1HH): {high_price:.2f}")
+    logging.info(f"  Low (1HL): {low_price:.2f}")
+
+    return {
+        '1HH': high_price,
+        '1HL': low_price
+    }
+
+def create_combined_csv(rth_data, overnight_data, previous_rth_data, hourly_data=None, filename='combined.csv', symbol='ESM6.CME@BMD'):
     """
     Create a combined CSV file for both RTH and overnight notes
     """
@@ -231,7 +265,9 @@ def create_combined_csv(rth_data, overnight_data, previous_rth_data, filename='c
         'PDH': "#047A04",       # Green
         'PDL': "#FF0000",       # Red
         'ONH': "#5151F1",       # Blue
-        'ONL': "#0000FF"        # Blue
+        'ONL': "#0000FF",       # Blue
+        '1HH': "#E08A00",       # Orange
+        '1HL': "#B36B00"        # Dark orange
     }
 
     rows = []
@@ -265,6 +301,20 @@ def create_combined_csv(rth_data, overnight_data, previous_rth_data, filename='c
 
     # Add previous RTH data
     for label, price in previous_rth_data.items():
+        if price is not None:
+            row = {
+                'Symbol': symbol,
+                'Price Level': f'{price:.2f}',
+                'Note': f'{label.upper()}',
+                'Foreground Color': "#FFFFFF",
+                'Background color': colors[label],
+                'Text Alignment': 'left',
+                'Draw Note Price Horizontal Line': 'TRUE'
+            }
+            rows.append(row)
+
+    # Add previous hour data
+    for label, price in (hourly_data or {}).items():
         if price is not None:
             row = {
                 'Symbol': symbol,
@@ -327,8 +377,15 @@ def main():
         previous_date = datetime.now(pytz.timezone('America/New_York')).date() - timedelta(days=1)
         previous_rth_data = get_previous_rth_data(df, previous_date)
 
+        # Extract the previous hour's data. Never let it take the other levels down with it.
+        try:
+            hourly_data = get_previous_hour_data(df)
+        except Exception as e:
+            logging.error(f"Error computing previous hour data: {e}")
+            hourly_data = None
+
         # Create combined CSV file
-        combined_file = create_combined_csv(rth_data, overnight_data, previous_rth_data, filename=args.combined_filename, symbol=args.bm_symbol)
+        combined_file = create_combined_csv(rth_data, overnight_data, previous_rth_data, hourly_data, filename=args.combined_filename, symbol=args.bm_symbol)
 
         logging.info("\n" + "=" * 60)
         logging.info("SUCCESS! CSV file created:")
