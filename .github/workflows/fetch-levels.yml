@@ -5,6 +5,14 @@ on:
     - cron: "*/5 * * * *"
   workflow_dispatch:
 
+# The real timer is the Cloudflare Worker in trigger/, which starts this job every 5 minutes
+# through the API. GitHub's own schedule above delivered only 1-4 runs a day (measured
+# 2026-12-07), so it is kept only as a slow fallback. One run at a time; a run that arrives
+# while another is going waits instead of overlapping.
+concurrency:
+  group: fetch-levels
+  cancel-in-progress: false
+
 jobs:
   fetch:
     runs-on: ubuntu-latest
